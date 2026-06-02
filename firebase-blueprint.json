@@ -1,0 +1,1034 @@
+import React, { useState, useRef } from "react";
+import { 
+  Activity, 
+  Heart, 
+  Thermometer, 
+  Droplets, 
+  Upload, 
+  Plus, 
+  Calendar, 
+  ChevronRight, 
+  FileText, 
+  AlertTriangle, 
+  CheckCircle, 
+  Sparkles, 
+  Loader2, 
+  Eye 
+} from "lucide-react";
+import { User, Vitals, Report, Appointment } from "../types";
+import { 
+  ResponsiveContainer, 
+  LineChart, 
+  Line, 
+  XAxis, 
+  YAxis, 
+  CartesianGrid, 
+  Tooltip 
+} from "recharts";
+
+interface PatientRPMProps {
+  user: User;
+  vitalsList: Vitals[];
+  reportsList: Report[];
+  appointmentsList: Appointment[];
+  onAddVitals: (v: Partial<Vitals>) => Promise<void>;
+  onAddReport: (filename: string, fileRaw: string) => Promise<void>;
+  onAddAppointment: (date: string, reason: string) => Promise<void>;
+}
+
+export default function PatientRPM({
+  user,
+  vitalsList,
+  reportsList,
+  appointmentsList,
+  onAddVitals,
+  onAddReport,
+  onAddAppointment
+}: PatientRPMProps) {
+  // Navigation states
+  const [activeTab, setActiveTab] = useState<"rpm" | "history" | "reports" | "appointments">("rpm");
+  
+  // Submit vitals state (initialized with 12 basic vitals parameters, pre-filled with patient details to minimize clinic errors)
+  const [injury, setInjury] = useState(2); // 2 = No
+  const [pain, setPain] = useState(0); // 0 = No
+  const [nrsPain, setNrsPain] = useState(1);
+  const [sbp, setSbp] = useState(120);
+  const [dbp, setDbp] = useState(80);
+  const [hr, setHr] = useState(72);
+  const [rr, setRr] = useState(16);
+  const [bt, setBt] = useState(36.8);
+  const [saturation, setSaturation] = useState(98);
+  
+  const [isSubmittingVitals, setIsSubmittingVitals] = useState(false);
+  const [vitalSuccess, setVitalSuccess] = useState("");
+
+  // Report Drag & Drop upload state
+  const [dragActive, setDragActive] = useState(false);
+  const [uploadedFileName, setUploadedFileName] = useState("");
+  const [uploadedFileBase64, setUploadedFileBase64] = useState("");
+  const [reportInputText, setReportInputText] = useState("");
+  const [isUploadingReport, setIsUploadingReport] = useState(false);
+  const [uploadSuccess, setUploadSuccess] = useState("");
+  const [selectedReportDetail, setSelectedReportDetail] = useState<Report | null>(null);
+
+  // Manual appointment form state
+  const [appointmentDate, setAppointmentDate] = useState("");
+  const [appointmentReason, setAppointmentReason] = useState("");
+  const [isBookingAppt, setIsBookingAppt] = useState(false);
+  const [apptSuccess, setApptSuccess] = useState("");
+
+  // Programmatic generation of standardized clinical slots
+  const availableSlots = React.useMemo(() => {
+    const slots: { label: string; value: string }[] = [];
+    const now = new Date();
+    
+    for (let i = 0; i < 7; i++) {
+      const d = new Date();
+      d.setDate(now.getDate() + i);
+      
+      // Skip Sundays for clinic operations
+      if (d.getDay() === 0) continue;
+      
+      const dayLabel = i === 0 ? "Today" : i === 1 ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: 'long', month: 'short', day: 'numeric' });
+      
+      const times = [
+        { label: "09:30 AM (Morning Slot)", hour: 9, min: 30 },
+        { label: "11:00 AM (Late Morning Slot)", hour: 11, min: 0 },
+        { label: "02:00 PM (Afternoon Slot)", hour: 14, min: 0 },
+        { label: "04:30 PM (Late Afternoon Slot)", hour: 16, min: 30 },
+      ];
+      
+      times.forEach(t => {
+        const slotDate = new Date(d);
+        slotDate.setHours(t.hour, t.min, 0, 0);
+        if (slotDate > now) {
+          const isoString = slotDate.toISOString().slice(0, 16);
+          slots.push({
+            label: `${dayLabel} — ${t.label}`,
+            value: isoString
+          });
+        }
+      });
+    }
+    return slots;
+  }, []);
+
+  // Pre-populate empty appointmentDate with the first available slot
+  React.useEffect(() => {
+    if (!appointmentDate && availableSlots.length > 0) {
+      setAppointmentDate(availableSlots[0].value);
+    }
+  }, [availableSlots, appointmentDate]);
+
+  // Prepare heart rate trend data for the last 5 entries in chronological order
+  const heartRateChartData = React.useMemo(() => {
+    if (!vitalsList || vitalsList.length === 0) return [];
+    // Take the 5 most recent entries
+    const lastFive = vitalsList.slice(0, 5);
+    // Reverse them to be chronologically older-to-newer (left-to-right)
+    return lastFive.map((v) => {
+      const dateObj = new Date(v.timestamp);
+      const isToday = new Date().toDateString() === dateObj.toDateString();
+      const displayDate = isToday 
+        ? "Today" 
+        : dateObj.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      const displayTime = dateObj.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      return {
+        ...v,
+        displayDate,
+        displayTime,
+        label: `${displayDate} ${displayTime}`,
+        hr: v.hr,
+      };
+    }).reverse();
+  }, [vitalsList]);
+
+  const hrStats = React.useMemo(() => {
+    if (heartRateChartData.length === 0) return { min: 0, max: 0, avg: 0 };
+    const hrs = heartRateChartData.map((d) => d.hr);
+    const min = Math.min(...hrs);
+    const max = Math.max(...hrs);
+    const avg = Math.round(hrs.reduce((sum, val) => sum + val, 0) / hrs.length);
+    return { min, max, avg };
+  }, [heartRateChartData]);
+
+  // Handle vitals form submission
+  const handleVitalsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmittingVitals(true);
+    setVitalSuccess("");
+    try {
+      await onAddVitals({
+        patient_id: user.id,
+        name: user.name,
+        sex: user.sex,
+        age: user.age,
+        injury,
+        pain,
+        nrs_pain: Number(nrsPain),
+        sbp: Number(sbp),
+        dbp: Number(dbp),
+        hr: Number(hr),
+        rr: Number(rr),
+        bt: Number(bt),
+        saturation: Number(saturation)
+      });
+      setVitalSuccess("Vital signs logged successfully! The background VITALS DIAGNOSTIC AGENT has reviewed and indexed your status.");
+      // Reset form variables to clinical benchmark normals
+      setInjury(2);
+      setPain(0);
+      setNrsPain(1);
+      setSbp(120);
+      setDbp(80);
+      setHr(72);
+      setRr(16);
+      setBt(36.8);
+      setSaturation(98);
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsSubmittingVitals(false);
+    }
+  };
+
+  // Convert File object to Base64
+  const toBase64 = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = (error) => reject(error);
+    });
+  };
+
+  // Handle File Input/Drop
+  const processUploadedFile = async (file: File) => {
+    setUploadedFileName(file.name);
+    try {
+      const base64 = await toBase64(file);
+      setUploadedFileBase64(base64);
+    } catch (err) {
+      console.error("Base64 conversion failed", err);
+    }
+  };
+
+  const handleDrag = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === "dragenter" || e.type === "dragover") {
+      setDragActive(true);
+    } else if (e.type === "dragleave") {
+      setDragActive(false);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      await processUploadedFile(e.dataTransfer.files[0]);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      await processUploadedFile(e.target.files[0]);
+    }
+  };
+
+  // Submit report to server for scan and trend
+  const handleReportUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadedFileName && !reportInputText.trim()) return;
+    setIsUploadingReport(true);
+    setUploadSuccess("");
+    try {
+      const finalName = uploadedFileName || "Clinical_Text_Note.txt";
+      const finalRaw = uploadedFileBase64 || reportInputText;
+      await onAddReport(finalName, finalRaw);
+      setUploadSuccess("Medical Report scanned successfully! Advanced high-accuracy medical OCR and clinical historical trend indicators calculated.");
+      setUploadedFileName("");
+      setUploadedFileBase64("");
+      setReportInputText("");
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsUploadingReport(false);
+    }
+  };
+
+  // Booking manual appointment
+  const handleAppointmentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appointmentDate) return;
+    setIsBookingAppt(true);
+    setApptSuccess("");
+    try {
+      await onAddAppointment(appointmentDate, appointmentReason);
+      setApptSuccess("Appointment scheduled successfully! Check details in your Clinic consultation records below.");
+      setAppointmentDate("");
+      setAppointmentReason("");
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsBookingAppt(false);
+    }
+  };
+
+  // Calculate current patient vital alert status to see if Vitals Diagnostic Agent has triggered emergency cards
+  const latestVitalsRecord = vitalsList[0]; // Recent log
+  const showEmergencyWarning = latestVitalsRecord && latestVitalsRecord.status === "Unstable";
+
+  return (
+    <div id="patient-rpm-dashboard" className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+      {/* Sidebar Navigation */}
+      <div id="patient-sidebar" className="bg-slate-900 border border-slate-800 rounded-2xl p-5 h-fit space-y-6">
+        <div>
+          <span className="text-[10px] font-mono tracking-widest text-slate-400 uppercase">Authenticated Patient</span>
+          <h3 className="text-white font-sans font-semibold text-lg mt-1">{user.name}</h3>
+          <p className="text-xs text-slate-400 mt-1 uppercase font-mono">ID: {user.id.substring(0, 8)}...</p>
+        </div>
+
+        <div className="border-t border-slate-800 pt-4 space-y-2">
+          <div className="flex justify-between text-xs text-slate-400 font-sans">
+            <span>Age:</span>
+            <span className="text-white font-medium">{user.age} Years</span>
+          </div>
+          <div className="flex justify-between text-xs text-slate-400 font-sans">
+            <span>Sex:</span>
+            <span className="text-white font-medium">{user.sex === 1 ? "Male" : "Female"}</span>
+          </div>
+          <div className="flex justify-between text-xs text-slate-400 font-sans">
+            <span>Clinical Status:</span>
+            <span className={`font-semibold ${showEmergencyWarning ? "text-rose-500 animate-pulse" : "text-emerald-400"}`}>
+              {showEmergencyWarning ? "⚠️ UNSTABLE RISK" : "● Stable Care"}
+            </span>
+          </div>
+        </div>
+
+        {/* Menu Buttons */}
+        <div className="pt-2 flex flex-col gap-1.5">
+          <button
+            onClick={() => setActiveTab("rpm")}
+            className={`w-full flex items-center justify-between text-left px-4 py-2.5 rounded-xl font-sans text-xs font-medium transition cursor-pointer ${
+              activeTab === "rpm"
+                ? "bg-slate-800 text-white border border-slate-700"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Activity className="w-4 h-4 text-emerald-400" />
+              <span>RPM Vitals Entry</span>
+            </div>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+          </button>
+
+          <button
+            onClick={() => setActiveTab("history")}
+            className={`w-full flex items-center justify-between text-left px-4 py-2.5 rounded-xl font-sans text-xs font-medium transition cursor-pointer ${
+              activeTab === "history"
+                ? "bg-slate-800 text-white border border-slate-700"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Heart className="w-4 h-4 text-rose-400" />
+              <span>Vitals Log History</span>
+            </div>
+            <span className="bg-slate-800 border border-slate-700 text-slate-300 px-1.5 py-0.5 rounded-md text-[10px] font-mono">
+              {vitalsList.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("reports")}
+            className={`w-full flex items-center justify-between text-left px-4 py-2.5 rounded-xl font-sans text-xs font-medium transition cursor-pointer ${
+              activeTab === "reports"
+                ? "bg-slate-800 text-white border border-slate-700"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <FileText className="w-4 h-4 text-cyan-400" />
+              <span>Scanned Lab Results</span>
+            </div>
+            <span className="bg-slate-800 border border-slate-700 text-slate-300 px-1.5 py-0.5 rounded-md text-[10px] font-mono">
+              {reportsList.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("appointments")}
+            className={`w-full flex items-center justify-between text-left px-4 py-2.5 rounded-xl font-sans text-xs font-medium transition cursor-pointer ${
+              activeTab === "appointments"
+                ? "bg-slate-800 text-white border border-slate-700"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Calendar className="w-4 h-4 text-amber-400" />
+              <span>Schedules Consultation</span>
+            </div>
+            <span className="bg-slate-800 border border-slate-700 text-slate-300 px-1.5 py-0.5 rounded-md text-[10px] font-mono">
+              {appointmentsList.length}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content Pane */}
+      <div id="patient-content-pane" className="lg:col-span-3 space-y-6">
+        {/* Dynamic Warning Alert Prompt Card triggered by Vitals Agent */}
+        {showEmergencyWarning && (
+          <div id="emergency-alert-card" className="bg-rose-950 border border-rose-800 rounded-2xl p-5 flex items-start gap-4 shadow-xl">
+            <div className="bg-rose-900 border border-rose-700 p-2 text-rose-400 rounded-xl">
+              <AlertTriangle className="w-6 h-6 animate-bounce" />
+            </div>
+            <div className="flex-1 space-y-1.5">
+              <h4 className="text-rose-100 font-sans font-semibold text-sm">Critical Unstable Alert Detected by Vitals Agent!</h4>
+              <p className="text-xs text-rose-300 leading-relaxed">
+                Your latest vital readings (SpO2: {latestVitalsRecord.saturation}%, Heart Rate: {latestVitalsRecord.hr} BPM, NRS Pain: {latestVitalsRecord.nrs_pain}/10) have been flagged as <strong>Unstable</strong>. An immediate doctor's appointment has been booked automatically to ensure clinical oversight.
+              </p>
+              <div className="pt-2.5 flex flex-wrap gap-3">
+                <button 
+                  onClick={() => setActiveTab("appointments")}
+                  className="bg-rose-600 border border-rose-500 text-white font-sans font-medium text-xs rounded-lg px-4 py-2 hover:bg-rose-500 transition cursor-pointer"
+                >
+                  View Emergency Appointment
+                </button>
+                <div className="flex items-center text-[11px] font-mono text-rose-300 gap-1 mt-2">
+                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-ping"></span>
+                  Vitals Diagnostic Agent: Workflow Triggered
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 1: RPM Vitals Entry Form */}
+        {activeTab === "rpm" && (
+          <div className="space-y-6">
+            <div id="rpm-form-container" className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6">
+            <div>
+              <h2 className="text-white font-sans font-semibold text-base">Enter Clinical Vital Matrix</h2>
+              <p className="text-xs text-slate-400 mt-1">Submit your latest physiological checks. The VITALS DIAGNOSTIC AGENT reviews these metrics immediately for unstable parameters.</p>
+            </div>
+
+            {vitalSuccess && (
+              <div className="bg-emerald-950 border border-emerald-800/80 p-3 rounded-xl flex items-center gap-2.5 text-xs text-emerald-300">
+                <CheckCircle className="w-4 h-4 text-emerald-400" />
+                <span>{vitalSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleVitalsSubmit} className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* Row 1 */}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Active Injury / Physical Trauma?</label>
+                  <select
+                    value={injury}
+                    onChange={(e) => setInjury(Number(e.target.value))}
+                    className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                  >
+                    <option value={1}>Yes (Active Injury Present)</option>
+                    <option value={2}>No (No Traumatic Damage)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Experiencing Physical Pain?</label>
+                  <select
+                    value={pain}
+                    onChange={(e) => setPain(Number(e.target.value))}
+                    className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                  >
+                    <option value={1}>Yes (Experiencing Pain)</option>
+                    <option value={0}>No (No Pain)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Pain Intensity Scale (NRS) - {nrsPain}/10</label>
+                  <input
+                    type="range"
+                    min="1"
+                    max="10"
+                    step="1"
+                    value={nrsPain}
+                    disabled={pain === 0}
+                    onChange={(e) => setNrsPain(Number(e.target.value))}
+                    className="w-full accent-emerald-500 mt-2 h-2.5 bg-slate-950 rounded-lg appearance-none cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+                    <span>1.0 (Mild)</span>
+                    <span>10.0 (Severe Pain)</span>
+                  </div>
+                </div>
+
+                {/* Row 2 */}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Systolic Blood Pressure (SBP)</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      required
+                      value={sbp}
+                      onChange={(e) => setSbp(Number(e.target.value))}
+                      placeholder="SBP mmHg e.g. 120"
+                      className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl pl-3.5 pr-12 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-[10px] font-mono text-slate-500">mmHg</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Diastolic Blood Pressure (DBP)</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      required
+                      value={dbp}
+                      onChange={(e) => setDbp(Number(e.target.value))}
+                      placeholder="DBP mmHg e.g. 80"
+                      className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl pl-3.5 pr-12 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-[10px] font-mono text-slate-500">mmHg</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Heart Rate (HR)</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      required
+                      value={hr}
+                      onChange={(e) => setHr(Number(e.target.value))}
+                      placeholder="Heart Rate BPM e.g. 72"
+                      className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl pl-3.5 pr-12 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-[10px] font-mono text-slate-500">BPM</span>
+                  </div>
+                </div>
+
+                {/* Row 3 */}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Respiratory Rate (RR)</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      required
+                      value={rr}
+                      onChange={(e) => setRr(Number(e.target.value))}
+                      placeholder="Breaths/Min e.g. 16"
+                      className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl pl-3.5 pr-12 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-[10px] font-mono text-slate-500">B/min</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Body Temperature (BT)</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="0.1"
+                      required
+                      value={bt}
+                      onChange={(e) => setBt(Number(e.target.value))}
+                      placeholder="Celsius e.g. 36.8"
+                      className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl pl-3.5 pr-12 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-[10px] font-mono text-slate-500">°C</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">Oxygen Saturation (SpO2)</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      required
+                      value={saturation}
+                      onChange={(e) => setSaturation(Number(e.target.value))}
+                      placeholder="Percentage SpO2 e.g. 98"
+                      className="w-full bg-slate-950 border border-slate-800 text-slate-100 text-xs rounded-xl pl-3.5 pr-12 py-2.5 focus:outline-none focus:border-emerald-500 transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-[10px] font-mono text-slate-500">%</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Patient auto fill reminder */}
+              <p className="text-[10px] font-mono text-slate-500 bg-slate-950 px-3.5 py-2.5 rounded-lg border border-slate-850">
+                INFO: Basic fields (Name: {user.name}, Sex: {user.sex === 1 ? 'Male' : 'Female'}, Age: {user.age}) are locked and pre-populated securely from your patient clinic credentials.
+              </p>
+
+              <button
+                id="submit-vitals-btn"
+                type="submit"
+                disabled={isSubmittingVitals}
+                className="w-full bg-emerald-600 text-white py-3 border border-emerald-500 rounded-xl hover:bg-emerald-500 transition font-sans font-medium text-xs flex justify-center items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmittingVitals ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                <span>Log Vital Signs & Analyze Clinically</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Heart Rate telemetry line chart */}
+          <div id="heart-rate-chart-card" className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex justify-between items-center flex-wrap gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <div className="bg-rose-950 p-1.5 rounded-lg border border-rose-900/60 text-rose-500">
+                    <Heart className="w-4 h-4 animate-pulse" />
+                  </div>
+                  <h3 className="text-white font-sans font-semibold text-sm">Heart Rate Telemetry Trend</h3>
+                </div>
+                <p className="text-xs text-slate-400 mt-1">Plot of your heart rate (BPM) over your last five vital updates.</p>
+              </div>
+
+              {heartRateChartData.length > 0 && (
+                <div className="flex gap-4 bg-slate-950 border border-slate-850 px-4 py-2 rounded-xl text-xs font-mono">
+                  <div className="text-center">
+                    <span className="text-[10px] text-slate-500 block uppercase">Min HR</span>
+                    <span className="font-bold text-white">{hrStats.min} BPM</span>
+                  </div>
+                  <div className="border-l border-slate-850 h-6 my-auto"></div>
+                  <div className="text-center">
+                    <span className="text-[10px] text-slate-500 block uppercase">Avg HR</span>
+                    <span className="font-bold text-rose-400">{hrStats.avg} BPM</span>
+                  </div>
+                  <div className="border-l border-slate-850 h-6 my-auto"></div>
+                  <div className="text-center">
+                    <span className="text-[10px] text-slate-500 block uppercase">Max HR</span>
+                    <span className="font-bold text-white">{hrStats.max} BPM</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {heartRateChartData.length === 0 ? (
+              <div className="text-center py-10 border border-dashed border-slate-800 rounded-xl text-slate-500 font-sans text-xs flex flex-col items-center justify-center gap-2">
+                <Heart className="w-8 h-8 text-rose-500 opacity-40 animate-pulse" />
+                <span>No vital logs configured yet to map heart rate updates. Click 'Log Vital Signs' above to record some metrics!</span>
+              </div>
+            ) : (
+              <div className="h-[260px] w-full mt-4 pr-4">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart 
+                    data={heartRateChartData} 
+                    margin={{ top: 10, right: 10, left: -20, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                    <XAxis 
+                      dataKey="displayTime" 
+                      stroke="#64748b" 
+                      fontSize={10} 
+                      tickLine={false}
+                      axisLine={false}
+                      dy={10}
+                    />
+                    <YAxis 
+                      stroke="#64748b" 
+                      fontSize={10} 
+                      tickLine={false}
+                      axisLine={false}
+                      domain={["auto", "auto"]}
+                      dx={-5}
+                    />
+                    <Tooltip 
+                      content={({ active, payload }) => {
+                        if (active && payload && payload.length) {
+                          const data = payload[0].payload;
+                          return (
+                            <div className="bg-slate-950 border border-slate-800 p-3 rounded-xl shadow-xl font-sans text-xs text-slate-300">
+                              <p className="text-slate-500 font-mono text-[9px]">{data.displayDate} @ {data.displayTime}</p>
+                              <div className="flex items-center gap-2 mt-1.5">
+                                <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500/20" />
+                                <span className="text-white font-bold text-sm">
+                                  {data.hr} <span className="text-[10px] font-normal text-slate-400">BPM</span>
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded-md border ${
+                                  data.status === "Unstable"
+                                    ? "bg-rose-950/40 border-rose-800 text-rose-300 animate-pulse"
+                                    : "bg-emerald-950/40 border-emerald-800/80 text-emerald-300"
+                                }`}>
+                                  Status: {data.status}
+                                </span>
+                                {data.priority_score && (
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-cyan-400">
+                                    Triage: {data.priority_score}/5
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+                        return null;
+                      }}
+                    />
+                    <Line 
+                      type="monotone" 
+                      dataKey="hr" 
+                      stroke="#f43f5e" 
+                      strokeWidth={2.5}
+                      activeDot={{ r: 6, strokeWidth: 0, fill: "#e11d48" }}
+                      dot={{ r: 4, strokeWidth: 0, fill: "#f43f5e" }}
+                      connectNulls
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+        {/* Tab 2: Vitals Log History */}
+        {activeTab === "history" && (
+          <div id="vitals-history-panel" className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6">
+            <div>
+              <h2 className="text-white font-sans font-semibold text-base">Your Personal Vitals Log History</h2>
+              <p className="text-xs text-slate-400 mt-1">Review vital parameters, priority metrics, and automated triage classifications calculated by system sub-agents.</p>
+            </div>
+
+            {vitalsList.length === 0 ? (
+              <div className="text-center py-12 border border-dashed border-slate-800 rounded-2xl text-slate-500 font-sans text-xs">
+                No clinical vitals logged yet. Use the 'RPM Vitals Entry' tab to record your current metrics.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {vitalsList.map((vital) => (
+                  <div key={vital.id} className="bg-slate-950 border border-slate-850 rounded-xl p-4.5 space-y-3.5 transition hover:border-slate-800">
+                    <div className="flex flex-wrap justify-between items-center gap-3">
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs font-mono text-slate-400">{new Date(vital.timestamp).toLocaleString()}</span>
+                        <span className={`text-[10px] font-mono font-medium px-2 py-0.5 rounded-full border ${
+                          vital.status === "Unstable" 
+                            ? "bg-rose-950 text-rose-300 border-rose-800 animate-pulse" 
+                            : "bg-emerald-950 text-emerald-300 border-emerald-800"
+                        }`}>
+                          {vital.status} Classification
+                        </span>
+                      </div>
+
+                      <div className="flex gap-2">
+                        {vital.priority_score && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-cyan-400">
+                            Triage Score: {vital.priority_score}/5
+                          </span>
+                        )}
+                        {vital.priority_score_10 && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-amber-400">
+                            Priority Score: {vital.priority_score_10}/10
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Vitals grid */}
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-3.5 pt-2 text-xs font-sans pb-3 border-b border-slate-900">
+                      <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-850 text-center">
+                        <span className="text-[10px] text-slate-500 block">SAT (SpO2)</span>
+                        <span className={`font-semibold text-sm ${vital.saturation < 90 ? "text-rose-400" : "text-white"}`}>{vital.saturation}%</span>
+                      </div>
+                      <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-850 text-center">
+                        <span className="text-[10px] text-slate-500 block">Heart Rate</span>
+                        <span className={`font-semibold text-sm ${vital.hr > 120 ? "text-rose-400" : "text-white"}`}>{vital.hr} BPM</span>
+                      </div>
+                      <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-850 text-center">
+                        <span className="text-[10px] text-slate-500 block">Blood Press</span>
+                        <span className="font-semibold text-white text-sm">{vital.sbp}/{vital.dbp}</span>
+                      </div>
+                      <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-850 text-center">
+                        <span className="text-[10px] text-slate-500 block">Resp Rate</span>
+                        <span className="font-semibold text-white text-sm">{vital.rr} B/m</span>
+                      </div>
+                      <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-850 text-center">
+                        <span className="text-[10px] text-slate-500 block">Temp</span>
+                        <span className="font-semibold text-white text-sm">{vital.bt} °C</span>
+                      </div>
+                      <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-850 text-center">
+                        <span className="text-[10px] text-slate-500 block">NRS Pain</span>
+                        <span className={`font-semibold text-sm ${vital.nrs_pain >= 8 ? "text-rose-400" : "text-white"}`}>{vital.pain === 1 ? `${vital.nrs_pain}/10` : "No"}</span>
+                      </div>
+                    </div>
+
+                    {/* AI clinical justification */}
+                    {vital.clinical_justification && (
+                      <div className="bg-slate-900/60 rounded-xl p-3 border border-slate-850 flex gap-2">
+                        <div className="text-emerald-400 mt-0.5"><Sparkles className="w-4 h-4 shrink-0" /></div>
+                        <div>
+                          <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-semibold">Triage Specialist Context Analysis</p>
+                          <p className="text-xs text-slate-300 mt-1 leading-relaxed bg-slate-950 p-3.5 rounded-lg border border-slate-900 font-sans">{vital.clinical_justification}</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 3: Reports Upload & High Accuracy OCR Scanning */}
+        {activeTab === "reports" && (
+          <div id="patient-reports-panel" className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6">
+            <div>
+              <h2 className="text-white font-sans font-semibold text-base">Accurate Scanned Laboratory Results & Prescriptions OCR</h2>
+              <p className="text-xs text-slate-400 mt-1">Upload files to run physical lab scans or prescription text OCR mappings and view clinical matched trend indicators.</p>
+            </div>
+
+            {uploadSuccess && (
+              <div className="bg-emerald-950 border border-emerald-800/80 p-3 rounded-xl flex items-center gap-2.5 text-xs text-emerald-300">
+                <CheckCircle className="w-4 h-4 text-emerald-400" />
+                <span>{uploadSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleReportUploadSubmit} className="space-y-4">
+              {/* Drag n Drop Upload Area */}
+              <div
+                className={`border-2 border-dashed rounded-2xl p-6 text-center transition flex flex-col items-center justify-center cursor-pointer ${
+                  dragActive 
+                    ? "border-emerald-500 bg-emerald-950/20" 
+                    : "border-slate-800 bg-slate-950 hover:border-slate-700"
+                }`}
+                onDragEnter={handleDrag}
+                onDragOver={handleDrag}
+                onDragLeave={handleDrag}
+                onDrop={handleDrop}
+                onClick={() => document.getElementById("report-file-select")?.click()}
+              >
+                <input
+                  id="report-file-select"
+                  type="file"
+                  accept="image/*,.pdf,.txt"
+                  className="hidden"
+                  onChange={handleFileChange}
+                />
+                <Upload className="w-8 h-8 text-slate-500 mb-2" />
+                <p className="text-xs text-slate-300 font-sans font-semibold">
+                  Drag and drop your clinical file here, or click to browse
+                </p>
+                <p className="text-[10px] text-slate-500 mt-1 font-mono">
+                  Supports .png, .jpg, .pdf scans or plain text documents
+                </p>
+
+                {uploadedFileName && (
+                  <div className="mt-3 bg-slate-900 rounded-lg border border-slate-800 px-3.5 py-1.5 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-mono text-emerald-300">{uploadedFileName}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Plain text input alternative */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-300 block">Alternative: Direct Clinical Text Note Entry</label>
+                <textarea
+                  value={reportInputText}
+                  onChange={(e) => setReportInputText(e.target.value)}
+                  placeholder="Paste prescription, lab parameters, doctor notes or blood indices here directly..."
+                  rows={3}
+                  className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
+                ></textarea>
+              </div>
+
+              <button
+                id="submit-report-upload-btn"
+                type="submit"
+                disabled={isUploadingReport || (!uploadedFileName && !reportInputText.trim())}
+                className="w-full bg-emerald-600 text-white py-3 border border-emerald-500 rounded-xl hover:bg-emerald-500 transition font-sans font-medium text-xs flex justify-center items-center gap-2 cursor-pointer disabled:opacity-40"
+              >
+                {isUploadingReport ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                <span>Trigger Secure Document OCR & Historic Clinical Trend Scanner</span>
+              </button>
+            </form>
+
+            <div className="border-t border-slate-800 pt-5 space-y-4">
+              <h3 className="text-white font-sans font-semibold text-sm">Uploaded Document Scans & OCR Transcripts</h3>
+              
+              {reportsList.length === 0 ? (
+                <div className="text-center py-6 border border-dashed border-slate-800 rounded-xl text-slate-500 font-sans text-xs">
+                  No medical reports submitted yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4">
+                  {reportsList.map((rep) => (
+                    <div key={rep.id} className="bg-slate-950 border border-slate-850 rounded-xl p-4 flex items-start justify-between gap-4">
+                      <div className="flex items-start gap-3">
+                        <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl text-cyan-400"><FileText className="w-5 h-5" /></div>
+                        <div>
+                          <h4 className="text-slate-200 font-semibold text-xs">{rep.filename}</h4>
+                          <p className="text-[10px] font-mono text-slate-500">Uploaded {new Date(rep.upload_date).toLocaleDateString()}</p>
+                          <div className="flex gap-2 mt-2">
+                            <button
+                              onClick={() => setSelectedReportDetail(rep)}
+                              className="text-[10px] font-mono text-sky-400 flex items-center gap-1 hover:underline cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> View OCR & Clinical Trend Analysis
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Modal Detail drawer */}
+            {selectedReportDetail && (
+              <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center z-50 p-4">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+                  <div className="p-4 bg-slate-850 border-b border-slate-850 flex justify-between items-center text-white">
+                    <h4 className="font-sans font-semibold text-sm">{selectedReportDetail.filename} Diagnostic Insights</h4>
+                    <button 
+                      onClick={() => setSelectedReportDetail(null)}
+                      className="text-slate-400 hover:text-white px-2 py-1 font-mono text-xs cursor-pointer border border-slate-800 hover:border-slate-700 rounded"
+                    >
+                      Close [X]
+                    </button>
+                  </div>
+                  <div className="p-6 overflow-y-auto space-y-4 text-xs leading-relaxed font-sans text-slate-300">
+                    <div className="space-y-1.5 bg-slate-950 p-4 rounded-xl border border-slate-850">
+                      <h5 className="text-emerald-400 font-semibold uppercase tracking-wider text-[10px] font-mono flex items-center gap-1">
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-400" /> High-Accuracy Document OCR Transcription
+                      </h5>
+                      <div className="p-3 bg-slate-900/60 rounded border border-slate-900 font-mono text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">
+                        {selectedReportDetail.ocr_text || "Transcribing document parameters..."}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 bg-slate-950 p-4 rounded-xl border border-slate-850">
+                      <h5 className="text-cyan-400 font-semibold uppercase tracking-wider text-[10px] font-mono">
+                        Clinical Trend Match Outcome
+                      </h5>
+                      <div className="p-3 bg-slate-900/60 rounded border border-slate-900 font-sans text-xs">
+                        {selectedReportDetail.trend_analysis || "Matching vital history coefficients..."}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 4: Scheduled Consultations */}
+        {activeTab === "appointments" && (
+          <div id="appointments-tab" className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6">
+            <div className="flex flex-wrap justify-between items-start gap-4">
+              <div>
+                <h2 className="text-white font-sans font-semibold text-base">Clinician Appointments & Schedules</h2>
+                <p className="text-xs text-slate-400 mt-1">Check scheduled consultations or manually book standard clinical controls below.</p>
+              </div>
+
+              {apptSuccess && (
+                <div className="bg-emerald-950 border border-emerald-800/80 p-3 rounded-xl flex items-center gap-2.5 text-xs text-emerald-300 max-w-sm">
+                  <CheckCircle className="w-4 h-4 text-emerald-400" />
+                  <span>{apptSuccess}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Book dynamic appointment */}
+            <form onSubmit={handleAppointmentSubmit} className="bg-slate-950 border border-slate-850 rounded-xl p-4.5 space-y-4">
+              <h4 className="text-white font-semibold text-xs">Schedule Consultation Consultation Entry</h4>
+              
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-semibold text-slate-300 block">Select Date & Time</label>
+                  <select
+                    id="appointment-date-dropdown"
+                    required
+                    value={appointmentDate}
+                    onChange={(e) => setAppointmentDate(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 text-slate-300 text-xs rounded-xl p-2.5 focus:outline-none focus:border-emerald-500 transition cursor-pointer"
+                  >
+                    <option value="" disabled>-- Select an available clinical slot --</option>
+                    {availableSlots.map((slot) => (
+                      <option key={slot.value} value={slot.value}>
+                        {slot.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-semibold text-slate-300 block">Consultation Reason / Clinical Symptoms</label>
+                  <input
+                    type="text"
+                    required
+                    value={appointmentReason}
+                    placeholder="E.g., Heart Palpitations or Sore Throat"
+                    onChange={(e) => setAppointmentReason(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 text-slate-300 text-xs rounded-xl p-2.5 focus:outline-none focus:border-emerald-500 transition"
+                  />
+                </div>
+              </div>
+
+              <button
+                id="book-manual-appointment-btn"
+                type="submit"
+                disabled={isBookingAppt || !appointmentDate}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white font-sans font-medium text-xs rounded-xl px-4 py-2.5 border border-emerald-500 flex items-center gap-2 transition cursor-pointer disabled:opacity-40"
+              >
+                {isBookingAppt ? <Loader2 className="w-4 h-4 animate-spin" /> : <Calendar className="w-4.5 h-4.5" />}
+                <span>Manually Register Checkup Booking</span>
+              </button>
+            </form>
+
+            <div className="space-y-3.5">
+              <h3 className="text-white font-sans font-semibold text-sm">Current scheduled consultations</h3>
+              
+              {appointmentsList.length === 0 ? (
+                <div className="text-center py-6 border border-dashed border-slate-800 rounded-xl text-slate-500 font-sans text-xs">
+                  No sessions currently scheduled.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3.5">
+                  {appointmentsList.map((appt) => (
+                    <div key={appt.id} className={`p-4.5 rounded-xl border flex items-start gap-4 ${
+                      appt.status.includes("Emergency")
+                        ? "bg-rose-950/20 border-rose-850"
+                        : "bg-slate-950 border-slate-850"
+                    }`}>
+                      <div className={`p-2.5 rounded-xl border ${
+                        appt.status.includes("Emergency")
+                          ? "bg-rose-900/40 border-rose-800 text-rose-400"
+                          : "bg-slate-900 border-slate-800 text-emerald-400"
+                      }`}><Calendar className="w-5 h-5" /></div>
+
+                      <div className="flex-1 space-y-1">
+                        <div className="flex flex-wrap justify-between items-center gap-2">
+                          <h4 className="text-xs font-semibold text-slate-200">
+                            {appt.status.includes("Emergency") ? "⚠️ Emergency Consultation" : "Standard Consultation consultation"}
+                          </h4>
+                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                            appt.status.includes("Emergency")
+                              ? "bg-rose-950 text-rose-300 border-rose-800 animate-pulse"
+                              : "bg-emerald-950 text-emerald-300 border-emerald-800"
+                          }`}>{appt.status}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 font-mono">Date: {new Date(appt.appointment_date).toLocaleString()}</p>
+                        <p className="text-xs text-slate-300 leading-relaxed font-sans">{appt.reason}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

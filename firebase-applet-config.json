@@ -1,0 +1,193 @@
+import React, { useState } from "react";
+import { Shield, User, Loader2, Key } from "lucide-react";
+
+interface ClinicAuthProps {
+  defaultRole: 'patient' | 'admin';
+  onAuthSuccess: (user: any) => void;
+  onCancel: () => void;
+}
+
+export default function ClinicAuth({ defaultRole, onAuthSuccess, onCancel }: ClinicAuthProps) {
+  const [isSignup, setIsSignup] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [age, setAge] = useState<number>(30);
+  const [sex, setSex] = useState<number>(1); // 1 = Male, 2 = Female
+  const [role, setRole] = useState<'patient' | 'admin'>(defaultRole);
+
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!username.trim() || !password.trim()) {
+      setErrorMsg("Please enter username and password.");
+      return;
+    }
+    
+    setIsLoading(true);
+    setErrorMsg("");
+
+    const url = isSignup ? "/api/auth/signup" : "/api/auth/signin";
+    const payload = isSignup 
+      ? { username, password, role, name, age, sex }
+      : { username, password };
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      
+      const data = await res.json();
+      if (res.ok && data.id) {
+        onAuthSuccess(data);
+      } else {
+        setErrorMsg(data.error || "Authentication failed. Validate credentials and try again.");
+      }
+    } catch (err: any) {
+      console.error(err);
+      setErrorMsg("Failed to connect to the Healthcare server. Check backend connection.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <div id="clinic-auth-modal" className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6.5 space-y-6 shadow-2xl">
+      <div className="flex flex-col items-center text-center space-y-1.5">
+        <div className="bg-slate-950 p-3 rounded-full border border-slate-800 text-emerald-400">
+          <Shield className="w-6 h-6" />
+        </div>
+        <h2 className="text-white font-sans font-bold text-base">
+          {isSignup ? `Register Clinic Profile` : `Sign In Credentials`}
+        </h2>
+        <p className="text-xs text-slate-400 mt-1">
+          {isSignup ? `Create a secure medical record file` : `Authenticate to access clinical dashboards`}
+        </p>
+      </div>
+
+      {errorMsg && (
+        <div className="bg-rose-950/40 border border-rose-900 text-rose-300 text-xs px-3.5 py-2.5 rounded-xl font-sans">
+          {errorMsg}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {isSignup && (
+          <>
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Your Full Name</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="E.g. Dr. Jane Smith or John Doe"
+                className="w-full bg-slate-950 border border-slate-850 text-slate-100 placeholder-slate-500 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition font-sans"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Age (Years)</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  max="120"
+                  value={age}
+                  onChange={(e) => setAge(Number(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-850 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition font-sans"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Select Sex</label>
+                <select
+                  value={sex}
+                  onChange={(e) => setSex(Number(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-850 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition font-sans"
+                >
+                  <option value={1}>Male</option>
+                  <option value={2}>Female</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Dashboard Access Role</label>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as any)}
+                className="w-full bg-slate-950 border border-slate-850 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition font-sans"
+              >
+                <option value="patient">Patient (Remote Monitoring Desk)</option>
+                <option value="admin">Admin Clinic (Triage Emergency queue Desk)</option>
+              </select>
+            </div>
+          </>
+        )}
+
+        <div className="space-y-1.5">
+          <label className="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Username Unique Key</label>
+          <input
+            type="text"
+            required
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="E.g. janesmith2"
+            className="w-full bg-slate-950 border border-slate-850 text-slate-100 placeholder-slate-500 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition font-sans"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Security Password</label>
+          <input
+            type="password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Enter password..."
+            className="w-full bg-slate-950 border border-slate-850 text-slate-100 placeholder-slate-500 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 transition font-sans"
+          />
+        </div>
+
+        <button
+          id="auth-submit-btn"
+          type="submit"
+          disabled={isLoading}
+          className="w-full bg-emerald-600 text-white py-3 border border-emerald-500 rounded-xl hover:bg-emerald-500 transition font-sans font-medium text-xs flex justify-center items-center gap-2 cursor-pointer disabled:opacity-50 mt-4"
+        >
+          {isLoading ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            isSignup ? "Create secure Account record" : "Verify and Sign In"
+          )}
+        </button>
+      </form>
+
+      <div className="flex flex-col gap-2 pt-2 text-center text-xs font-sans">
+        <button
+          id="toggle-auth-mode-btn"
+          onClick={() => {
+            setIsSignup(!isSignup);
+            setErrorMsg("");
+          }}
+          className="text-slate-400 hover:text-white underline cursor-pointer"
+        >
+          {isSignup ? "Already registered? Sign In instead" : "Need user credentials? Create an Account"}
+        </button>
+        <button
+          id="cancel-auth-btn"
+          onClick={onCancel}
+          className="text-slate-500 hover:text-slate-400 tracking-wide font-mono text-[10px] mt-2 bg-slate-950 py-1.5 rounded-lg border border-slate-850 hover:border-slate-800 cursor-pointer"
+        >
+          ← Go Back Home Screen
+        </button>
+      </div>
+    </div>
+  );
+}

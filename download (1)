@@ -1,0 +1,49 @@
+export interface User {
+  id: string;
+  username: string;
+  role: 'admin' | 'patient';
+  name: string;
+  age: number;
+  sex: number; // 1 = Male, 2 = Female
+}
+
+export interface Vitals {
+  id?: string;
+  patient_id: string;
+  name: string;
+  sex: number;
+  age: number;
+  injury: number; // 1 = Yes, 2 = No
+  pain: number; // 1 = Yes, 0 = No
+  nrs_pain: number; // 1.0 to 10.0
+  sbp: number;
+  dbp: number;
+  hr: number;
+  rr: number;
+  bt: number;
+  saturation: number;
+  timestamp: string;
+  status: 'Stable' | 'Unstable';
+  priority_score?: number; // 1 to 5 Triage score
+  priority_score_10?: number; // 1 to 10 mathematical triage specialist score
+  urgency_classification?: string;
+  clinical_justification?: string;
+}
+
+export interface Report {
+  id?: string;
+  patient_id: string;
+  filename: string;
+  file_raw?: string; // base64 representation or OCR input
+  upload_date: string;
+  ocr_text?: string;
+  trend_analysis?: string;
+}
+
+export interface Appointment {
+  id?: string;
+  patient_id: string;
+  appointment_date: string;
+  status: string; // 'Booked' | 'Completed' | etc.
+  reason?: string;
+}

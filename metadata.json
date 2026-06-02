@@ -1,0 +1,6 @@
+{
+  "name": "Healthcare_triage",
+  "description": "An advanced medical triage and Remote Patient Monitoring system with sub-agents, trend analysis, and document OCR scanning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
